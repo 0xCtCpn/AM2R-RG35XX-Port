@@ -1,0 +1,88 @@
+diff --git a/src/backends/sdl1.c b/src/backends/sdl1.c
+index 0dcb2dc3..937fc8b7 100644
+--- a/src/backends/sdl1.c
++++ b/src/backends/sdl1.c
+@@ -216,6 +216,66 @@ static void loadGamepadMappings(void) {
+  * Pads whose dpad is a hat/axes (Garlic-era) get the hat/axis fallbacks
+  * below; both paths may be filled, the poll ORs them.
+  */
++/* MiaUI (patch 030): AM2R's controls on the RG35XX pad, as in Butterscotch-RG35XX's MiaUI backend
++ * (src/backends/miaui.c): each pad button presses AM2R's own default KEY for that action, so the game plays
++ * like the GBA Metroids (A jump, B fire) and its menus follow MiaUI (A accept, B back). GameMaker's gamepad
++ * mapping is turned off for this pad, so no button does two things. SDL joystick numbers of the RG35XX pad:
++ * 0 A (right), 1 B (bottom), 2 X (top), 3 Y (left), 4 L1, 5 R1, 6 L2, 7 R2, 8 Select, 9 Start, 10 Menu,
++ * 13-16 D-pad up/down/left/right. */
++typedef struct { int button; int32_t gmlKey; } RgKeyBinding;
++static const RgKeyBinding rgKeyBindings[] = {
++    { 13, VK_UP }, { 14, VK_DOWN }, { 15, VK_LEFT }, { 16, VK_RIGHT },
++    { 0, 'Z' },          /* A: jump, menu OK */
++    { 1, 'X' },          /* B: fire, menu back */
++    { 3, 'X' },          /* Y: fire too */
++    { 2, VK_CONTROL },   /* X: morph */
++    { 4, VK_SHIFT },     /* L1: hold to aim diagonally, with up or down */
++    { 5, 'A' },          /* R1: hold to arm missiles */
++    { 6, 'C' },          /* L2: second aim button */
++    { 7, VK_SPACE },     /* R2: aim lock */
++    { 8, 'S' },          /* Select: switch weapon */
++    { 9, VK_ENTER },     /* Start: pause menu */
++    { 10, VK_ESCAPE },   /* Menu */
++};
++#define RG_KEY_COUNT ((int)(sizeof(rgKeyBindings) / sizeof(rgKeyBindings[0])))
++static bool rgKeyPad[MAX_GAMEPADS];       /* this slot is the RG35XX pad: its buttons are keys */
++static bool rgKeyDown[RG_KEY_COUNT];      /* key state sent to the runner, per binding's key */
++
++/* MiaUI (patch 030): the RG35XX pad (17 buttons, D-pad at 13-16) becomes keyboard keys. */
++static void rgSetupKeyPads(void) {
++    for (int i = 0; i < MAX_GAMEPADS; i++) {
++        SDL_Joystick* joy = openJoysticks[i];
++        rgKeyPad[i] = joy && SDL_JoystickNumButtons(joy) >= 17;
++        if (rgKeyPad[i]) {
++            joystickMappings[i].valid = false;
++            logInfo("Gamepad: slot %d plays AM2R's keyboard controls (MiaUI layout)\n", i);
++        }
++    }
++}
++
++/* MiaUI (patch 030): sends a key down or up for every key whose buttons changed since the last frame. */
++static void rgPollKeyPads(void) {
++    bool any = false;
++    for (int i = 0; i < MAX_GAMEPADS; i++) any = any || rgKeyPad[i];
++    if (!any || InputRecording_isPlaybackActive(globalInputRecording)) return;
++    SDL_JoystickUpdate();
++    for (int k = 0; k < RG_KEY_COUNT; k++) {
++        bool down = false;
++        /* a key is down while any button bound to it is (B and Y both fire) */
++        for (int b = 0; b < RG_KEY_COUNT && !down; b++) {
++            if (rgKeyBindings[b].gmlKey != rgKeyBindings[k].gmlKey) continue;
++            for (int i = 0; i < MAX_GAMEPADS && !down; i++)
++                down = rgKeyPad[i] && SDL_JoystickGetButton(openJoysticks[i], rgKeyBindings[b].button);
++        }
++        bool first = true;   /* each key once, at its first binding */
++        for (int b = 0; b < k; b++) if (rgKeyBindings[b].gmlKey == rgKeyBindings[k].gmlKey) first = false;
++        if (!first || down == rgKeyDown[k]) continue;
++        rgKeyDown[k] = down;
++        if (down) RunnerKeyboard_onKeyDown(g_runner->keyboard, rgKeyBindings[k].gmlKey);
++        else RunnerKeyboard_onKeyUp(g_runner->keyboard, rgKeyBindings[k].gmlKey);
++    }
++}
++
+ static void createFallbackMappings(void) {
+     for (int i = 0; i < MAX_GAMEPADS; i++) {
+         SDL_Joystick* joy = openJoysticks[i];
+@@ -334,6 +394,7 @@ bool platformInit(int32_t reqW, int32_t reqH, const char *title, bool headless)
+     }
+     loadGamepadMappings();
+     createFallbackMappings();
++    rgSetupKeyPads();
+     {
+         char vbuf[64];
+         const char* vd = SDL_VideoDriverName(vbuf, sizeof(vbuf));
+@@ -738,6 +799,8 @@ bool platformHandleEvents(void) {
+     }
+     }
+ 
++    rgPollKeyPads();
++
+     /* Onion (patch 008): exit combo for MiaUI RG35XX (no OS quit path):
+      * Select (sdl 8) + Start (sdl 9) held together closes the game. */
+     for (int i = 0; i < MAX_GAMEPADS; i++) {
